@@ -18,6 +18,7 @@ SCRIPTS = [
 	"OTAFormer.py",
 	"OTAFull.py",
 	"XFUFull.py",
+	"MUTRSS.py",
 	"MGCGetFastboot.py",
 	"getCurrentFastboot.py",
 	"findNewBranches.py",
