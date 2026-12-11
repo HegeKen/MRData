@@ -4076,7 +4076,7 @@ def checkExist(filename):
 			else:
 				device, code, android, version, type, bigver, region,tag,zone, branch, filetype, filename = data
 				checkDatabase(device, code, android, version, type, bigver, region,tag,zone, branch, filetype, filename)
-				add_rom_to_json(device, code, android, version, filetype, filename, devdata=None)
+				add_rom_to_json(device, code, android, version, filetype, filename, devdata=None, tag=tag)
 				writeData(filename)
 
 def getBranchcode(filename):
@@ -4174,22 +4174,58 @@ def getCode(filename):
 	elif ".tgz" in filename:
 		return filename.split('_images')[0]
 
+# 日期型 MIUI 内测版本号（如 8.4.8、22.11.23）的大版本分界，取自库中已有数据的大版本切换点
+LEGACY_MIUI_BIGVER_CUTOFFS = [
+	((23, 5, 6), "MIUI 14"),
+	((22, 1, 4), "MIUI 13"),
+	((21, 1, 4), "MIUI 12.5"),
+	((20, 5, 3), "MIUI 12"),
+	((9, 9, 26), "MIUI 11"),
+	((8, 6, 14), "MIUI 10"),
+	((7, 8, 10), "MIUI 9"),
+	((6, 6, 7), "MIUI 8"),
+	((5, 8, 13), "MIUI 7"),
+	((4, 8, 15), "MIUI 6"),
+	((3, 3, 1), "MIUI V5"),
+	((1, 12, 23), "MIUI V4"),
+]
+
+def getLegacyMiuiBigver(version):
+	"""日期型版本号（8.4.8、22.11.23）推导 MIUI 大版本，非该格式返回空串"""
+	if not re.match(r"^\d{1,2}\.\d{1,2}\.\d{1,2}$", version):
+		return ""
+	current = tuple(int(item) for item in version.split("."))
+	for cutoff, bigver in LEGACY_MIUI_BIGVER_CUTOFFS:
+		if current >= cutoff:
+			return bigver
+	return "MIUI V3"
+
 def getData(filename):
 	if "miui" in filename:
 		filetype = "recovery"
 		android = filename.split("_")[4].split(".zip")[0]
 		version = filename.split("_")[2]
-		get_sql = "SELECT code,device FROM devices WHERE branchcode = %s" % (stringify(filename.split("_")[1]))
+		branchcode = filename.split("_")[1]
+		get_sql = "SELECT code,device FROM devices WHERE branchcode = %s" % (stringify(branchcode))
 		data = db_job_latest(get_sql)
+		if data is None:
+			# 旧版内测包文件名里是 CETUSPRE 这类大写无下划线代号，库中存的是 cetus_pre
+			get_sql = "SELECT code,device FROM devices WHERE REPLACE(LOWER(branchcode),'_','') = %s" % (stringify(branchcode.replace("_", "").lower()))
+			data = db_job_latest(get_sql)
 		if data is not None:
 			code = data[0]
 			device = data[1]
 		else:
-			print(filename.split("_")[1])
+			print(branchcode)
 			if ".EP" in filename:
-				devtag = filename.split("_")[1].split("EPS")[0].lower()
+				devtag = branchcode.split("EPS")[0].lower()
 			else:
-				devtag = version.split(".")[4][1:3]
+				# 只有 V12.5.3.0.XXX 这类带设备段的版本号才能推导 devtag，日期版本（8.4.8/22.11.23）无法推导
+				version_parts = version.split(".")
+				if len(version_parts) < 5:
+					print(f"无法从版本号 {version} 推导 devtag，跳过 {filename}")
+					return 0
+				devtag = version_parts[4][1:3]
 			ver_code = version[-4:]
 			info = db_job_latest("SELECT tag,code,region FROM branches WHERE vercode = %s" % (stringify(ver_code)))
 			info = db_job_latest("SELECT tag,code,region FROM branches WHERE vercode = %s" % (stringify(ver_code)))
@@ -4241,8 +4277,13 @@ def getData(filename):
 		type = "STAN"
 		bigver = "STAN " + version.split('.')[0]
 	else:
-		type = ""
-		bigver = ""
+		legacy_bigver = getLegacyMiuiBigver(version)
+		if legacy_bigver:
+			type = "MIUI"
+			bigver = legacy_bigver
+		else:
+			type = ""
+			bigver = ""
 	if code == 0:
 		return 0
 	else:
@@ -4895,7 +4936,7 @@ def compare(v1, v2):
 		return False
 	return parsed_v1 > parsed_v2
 
-def add_rom_to_json(device, code, android, version, filetype, filename, devdata=None):
+def add_rom_to_json(device, code, android, version, filetype, filename, devdata=None, tag=None):
 	"""添加 ROM 到 JSON 文件"""
 	if devdata is None:
 		device_file = get_platform_path(f"public/MRData/data/devices/{device}.json")
@@ -4943,6 +4984,13 @@ def add_rom_to_json(device, code, android, version, filetype, filename, devdata=
 	if target_branch is None:
 		for idx, branch in enumerate(devdata.get("branches", [])):
 			if branch.get("code") == code:
+				target_branch = branch
+				target_branch_idx = idx
+				break
+	# 回退：code 在 JSON 中不存在（如库中的 cetus_pre 与 JSON 中的 cetus 命名差异）时按 ROM 标签匹配分支
+	if target_branch is None and tag:
+		for idx, branch in enumerate(devdata.get("branches", [])):
+			if branch.get("branch") == tag:
 				target_branch = branch
 				target_branch_idx = idx
 				break
